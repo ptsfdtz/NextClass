@@ -1,310 +1,298 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
-
+import '../../../data/models/academic_calendar.dart';
 import '../../../data/models/course.dart';
 import '../../../data/models/period.dart';
-import '../models/timetable_models.dart';
+import '../../courses/course_form_sheet.dart';
 
 class TimetableGrid extends StatelessWidget {
-  static const int _days = 7;
-  static const double _timeColumnWidth = 44;
-  static const double _cellHeight = 88;
-  static const double _rowGap = 4;
-  static const double _columnGap = 4;
-  static const double _timeColumnGap = 6;
-
-  final List<String> _dayLabels = const [
-    '周一',
-    '周二',
-    '周三',
-    '周四',
-    '周五',
-    '周六',
-    '周日',
-  ];
-
-  const TimetableGrid({super.key, required this.courses, required this.periods});
+  const TimetableGrid({
+    super.key,
+    required this.courses,
+    required this.periods,
+    this.dates,
+    this.enabled,
+    this.today,
+    this.onAdd,
+    this.onEdit,
+  });
 
   final List<Course> courses;
   final List<Period> periods;
+  final List<DateTime>? dates;
+  final bool Function(DateTime)? enabled;
+  final DateTime? today;
+  final void Function(int weekday, int period)? onAdd;
+  final ValueChanged<Course>? onEdit;
+  static const _height = 88.0;
+  static const _gap = 4.0;
 
   @override
   Widget build(BuildContext context) {
-    final blocksByDay = <int, List<CourseBlock>>{};
-    final periodCount = periods.isEmpty ? 8 : periods.length;
-    for (final course in courses) {
-      if (course.weekday < 1 || course.weekday > _days) {
-        continue;
-      }
-      if (course.startPeriod < 1 || course.startPeriod > periodCount) {
-        continue;
-      }
-      final normalizedEnd = course.endPeriod.clamp(1, periodCount);
-      final block = CourseBlock(
-        day: course.weekday,
-        startPeriod: course.startPeriod,
-        endPeriod: normalizedEnd,
-        name: course.name,
-        room: course.location,
-        color: Color(course.colorHex),
-      );
-      blocksByDay.putIfAbsent(block.day, () => []).add(block);
-    }
-    for (final dayBlocks in blocksByDay.values) {
-      dayBlocks.sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
-    }
-
+    final current = civilDate(today ?? DateTime.now());
+    final days =
+        dates ??
+        List.generate(
+          7,
+          (i) => current.add(Duration(days: i + 1 - current.weekday)),
+        );
+    final scheme = Theme.of(context).colorScheme;
     return LayoutBuilder(
       builder: (context, constraints) {
-        final maxWidth = constraints.maxWidth;
-        final dayWidth = (maxWidth -
-                _timeColumnWidth -
-                _timeColumnGap -
-                _columnGap * (_days - 1)) /
-            _days;
-
-        return TweenAnimationBuilder<double>(
-          duration: const Duration(milliseconds: 350),
-          tween: Tween(begin: 0, end: 1),
-          builder: (context, value, child) {
-            return Opacity(
-              opacity: value,
-              child: Transform.translate(
-                offset: Offset(0, 8 * (1 - value)),
-                child: child,
-              ),
-            );
-          },
-          child: Column(
-            children: [
-              _buildHeaderRow(context, dayWidth),
-              const SizedBox(height: 8),
-              Row(
+        // Give large text more room instead of shrinking it back into fixed cells.
+        final scale = math.max(
+          1.0,
+          MediaQuery.textScalerOf(context).scale(12) / 12,
+        );
+        final width = math.max(342.0 * scale, constraints.maxWidth);
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(
+            width: width,
+            child: TweenAnimationBuilder<double>(
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 240),
+              tween: Tween(begin: 0, end: 1),
+              builder: (_, value, child) =>
+                  Opacity(opacity: value, child: child),
+              child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _buildTimeColumn(context, periods),
-                  const SizedBox(width: _timeColumnGap),
-                  ...List.generate(_days, (index) {
-                    return Padding(
-                      padding: EdgeInsets.only(
-                        right: index == _days - 1 ? 0 : _columnGap,
+                  SizedBox(
+                    width: 43 * scale,
+                    child: Column(
+                      children: [
+                        SizedBox(
+                          height: 46 * scale + 8,
+                          child: const Center(
+                            child: Text('节次', style: TextStyle(fontSize: 12)),
+                          ),
+                        ),
+                        for (final (index, p) in periods.indexed)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: _gap),
+                            child: SizedBox(
+                              height: _height * scale,
+                              child: Center(
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Column(
+                                    children: [
+                                      Text(
+                                        '${index + 1}',
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        '${p.startTime}\n${p.endTime}',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  for (final day in days)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: _gap),
+                        child: _column(context, day, current, scale),
                       ),
-                      child: _buildDayColumn(
-                        day: index + 1,
-                        width: dayWidth,
-                        blocks: blocksByDay[index + 1] ?? const [],
-                        periodCount: periodCount,
-                      ),
-                    );
-                  }),
+                    ),
                 ],
               ),
-            ],
+            ),
           ),
         );
       },
     );
   }
 
-  Widget _buildHeaderRow(BuildContext context, double dayWidth) {
-    return Row(
-      children: [
-        SizedBox(
-          width: _timeColumnWidth,
-          height: 36,
-          child: const Center(
-            child: Text(
-              '节次',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
+  Widget _column(
+    BuildContext context,
+    DateTime day,
+    DateTime current,
+    double scale,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    final valid = enabled?.call(day) ?? true;
+    final label = weekdays[day.weekday - 1];
+    final inDay =
+        courses
+            .where(
+              (c) =>
+                  c.weekday == day.weekday &&
+                  c.startPeriod > 0 &&
+                  c.endPeriod >= c.startPeriod &&
+                  c.endPeriod <= periods.length,
+            )
+            .toList()
+          ..sort((a, b) => a.startPeriod.compareTo(b.startPeriod));
+    final children = <Widget>[
+      Container(
+        height: 46 * scale,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: day == current
+              ? scheme.primaryContainer
+              : scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(8),
         ),
-        const SizedBox(width: _timeColumnGap),
-        ...List.generate(_days, (index) {
-          return Container(
-            width: dayWidth,
-            height: 36,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: Theme.of(context).cardTheme.color ?? Colors.white,
-              borderRadius: BorderRadius.circular(8),
-            ),
-            margin: EdgeInsets.only(right: index == _days - 1 ? 0 : _columnGap),
-            child: Text(
-              _dayLabels[index],
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                fontSize: 12,
-                color: Theme.of(context).textTheme.bodyMedium?.color,
-              ),
-            ),
-          );
-        }),
-      ],
-    );
-  }
-
-  Widget _buildTimeColumn(BuildContext context, List<Period> periods) {
-    return Column(
-      children: List.generate(periods.length, (index) {
-        final period = index + 1;
-        final time = periods[index];
-        return Padding(
-          padding:
-              EdgeInsets.only(bottom: index == periods.length - 1 ? 0 : _rowGap),
-          child: SizedBox(
-            width: _timeColumnWidth,
-            height: _cellHeight,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  period.toString(),
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  '${time.startTime}\n${time.endTime}',
-                  textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 10,
-                  color: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.color
-                      ?.withOpacity(0.7),
-                ),
-              ),
-              ],
-            ),
-          ),
-        );
-      }),
-    );
-  }
-
-  Widget _buildDayColumn({
-    required int day,
-    required double width,
-    required List<CourseBlock> blocks,
-    required int periodCount,
-  }) {
-    final children = <Widget>[];
-    var period = 1;
-    while (period <= periodCount) {
-      CourseBlock? block;
-      for (final candidate in blocks) {
-        if (candidate.startPeriod == period) {
-          block = candidate;
-          break;
-        }
-      }
-
-      if (block == null) {
-        children.add(_EmptyCell(width: width, height: _cellHeight));
-        period += 1;
-      } else {
-        final span =
-            (block.endPeriod - block.startPeriod + 1).clamp(1, periodCount);
-        final height = _cellHeight * span + _rowGap * (span - 1).toDouble();
-        children.add(
-          _CourseCell(
-            width: width,
-            height: height,
-            block: block,
-          ),
-        );
-        period += span;
-      }
-
-      if (period <= periodCount) {
-        children.add(const SizedBox(height: _rowGap));
-      }
-    }
-
-    return SizedBox(
-      width: width,
-      child: Column(children: children),
-    );
-  }
-}
-
-class _CourseCell extends StatelessWidget {
-  const _CourseCell({
-    required this.width,
-    required this.height,
-    required this.block,
-  });
-
-  final double width;
-  final double height;
-  final CourseBlock block;
-
-  @override
-  Widget build(BuildContext context) {
-    final contentWidth = width - 12;
-    final cardColor = Theme.of(context).cardTheme.color ?? Colors.white;
-    return Container(
-      width: width,
-      height: height,
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: Color.alphaBlend(block.color.withOpacity(0.2), cardColor),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: block.color.withOpacity(0.6)),
-      ),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        alignment: Alignment.topLeft,
-        child: SizedBox(
-          width: contentWidth > 0 ? contentWidth : width,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                block.name,
-                softWrap: true,
+                label,
                 style: TextStyle(
-                  fontWeight: FontWeight.w700,
-                  color: block.color,
                   fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: valid ? scheme.onSurface : scheme.outline,
                 ),
               ),
-              const SizedBox(height: 2),
               Text(
-                block.room,
-                softWrap: true,
-                style: const TextStyle(
-                  color: Colors.black54,
-                  fontSize: 10,
+                '${day.month}/${day.day}',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: valid ? scheme.onSurface : scheme.outline,
                 ),
               ),
             ],
           ),
         ),
       ),
+      const SizedBox(height: 8),
+    ];
+    var index = 0;
+    for (var period = 1; period <= periods.length;) {
+      final first = period;
+      if (index >= inDay.length || inDay[index].startPeriod > first) {
+        children.add(
+          Semantics(
+            label: valid ? '$label 第 $first 节新增课程' : '学期外',
+            child: SizedBox(
+              height: _height * scale,
+              child: Material(
+                color: valid ? scheme.surface : scheme.surfaceContainerHigh,
+                borderRadius: BorderRadius.circular(8),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: valid && onAdd != null
+                      ? () => onAdd!(day.weekday, first)
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        );
+        period++;
+      } else {
+        // Preserve overlapping courses. Open a chooser for the full group
+        // instead of letting the first block swallow later start periods.
+        var last = inDay[index].endPeriod;
+        final group = <Course>[];
+        while (index < inDay.length && inDay[index].startPeriod <= last) {
+          final next = inDay[index++];
+          last = math.max(last, next.endPeriod);
+          group.add(next);
+        }
+        children.add(
+          _course(
+            context,
+            group,
+            (_height * scale + _gap) * (last - first + 1) - _gap,
+            scale,
+          ),
+        );
+        period = last + 1;
+      }
+      children.add(const SizedBox(height: _gap));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: children,
     );
   }
-}
 
-class _EmptyCell extends StatelessWidget {
-  const _EmptyCell({required this.width, required this.height});
-
-  final double width;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final cardColor = Theme.of(context).cardTheme.color ?? Colors.white;
-    return Container(
-      width: width,
+  Widget _course(
+    BuildContext context,
+    List<Course> group,
+    double height,
+    double scale,
+  ) {
+    final first = group.first;
+    final color = Color(first.colorHex);
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
       height: height,
-      decoration: BoxDecoration(
-        color: cardColor,
-        borderRadius: BorderRadius.circular(8),
+      child: Material(
+        color: Color.alphaBlend(color.withValues(alpha: .2), scheme.surface),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(8),
+          side: BorderSide(color: color.withValues(alpha: .65)),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onEdit == null ? null : () => _open(context, group),
+          child: Padding(
+            padding: const EdgeInsets.all(4),
+            child: Center(
+              child: Text(
+                group.length == 1
+                    ? '${first.name}\n${first.location}'
+                    : '${group.length} 门重叠\n${first.name}',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 12,
+                ),
+                maxLines: math.max(2, (height / (19 * scale)).floor()),
+                overflow: TextOverflow.ellipsis,
+                semanticsLabel: group
+                    .map((c) => '${c.name} ${c.location}')
+                    .join('，'),
+              ),
+            ),
+          ),
+        ),
       ),
     );
+  }
+
+  Future<void> _open(BuildContext context, List<Course> group) async {
+    final selected = group.length == 1
+        ? group.first
+        : await showModalBottomSheet<Course>(
+            context: context,
+            builder: (ctx) => SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  const ListTile(title: Text('选择要编辑的课程')),
+                  for (final course in group)
+                    ListTile(
+                      title: Text(course.name),
+                      subtitle: Text(
+                        '第 ${course.startPeriod}–${course.endPeriod} 节 · ${course.location}',
+                      ),
+                      onTap: () => Navigator.pop(ctx, course),
+                    ),
+                ],
+              ),
+            ),
+          );
+    if (selected != null && context.mounted) onEdit?.call(selected);
   }
 }

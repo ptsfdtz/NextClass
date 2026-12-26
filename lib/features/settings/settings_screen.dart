@@ -3,8 +3,11 @@ import 'package:hive_flutter/hive_flutter.dart';
 
 import '../../data/local/hive_settings_repository.dart';
 import '../../data/models/app_settings.dart';
+import '../../data/models/course.dart';
+import '../reminders/reminder_scope.dart';
 import '../../data/models/period.dart';
 import 'period_editor_sheet.dart';
+import 'period_count_sheet.dart';
 
 class SettingsScreen extends StatelessWidget {
   SettingsScreen({super.key});
@@ -20,7 +23,7 @@ class SettingsScreen extends StatelessWidget {
       body: ValueListenableBuilder<Box<Map>>(
         valueListenable: settingsBox.listenable(),
         builder: (context, value, child) {
-          final settings = _readSettings(value);
+          final settings = AppSettings.fromMap(value.get('app'));
           return ListView(
             padding: const EdgeInsets.all(16),
             children: [
@@ -29,7 +32,10 @@ class SettingsScreen extends StatelessWidget {
                 children: [
                   _SettingsTile(
                     label: '学期起止日期',
-                    value: _formatRange(settings.semesterStart, settings.semesterEnd),
+                    value: _formatRange(
+                      settings.semesterStart,
+                      settings.semesterEnd,
+                    ),
                     onTap: () => _editSemesterRange(context, settings),
                   ),
                   _SettingsTile(
@@ -79,8 +85,15 @@ class SettingsScreen extends StatelessWidget {
                     title: const Text('课程提醒'),
                     value: settings.reminderEnabled,
                     contentPadding: EdgeInsets.zero,
-                    onChanged: (value) {
-                      _repository.save(settings.copyWith(reminderEnabled: value));
+                    onChanged: (value) async {
+                      final reminders = ReminderScope.of(context);
+                      if (await _save(
+                            context,
+                            settings.copyWith(reminderEnabled: value),
+                          ) &&
+                          value) {
+                        await reminders.refresh(requestPermission: true);
+                      }
                     },
                   ),
                   _SettingsTile(
@@ -89,6 +102,7 @@ class SettingsScreen extends StatelessWidget {
                     enabled: settings.reminderEnabled,
                     onTap: () => _editReminderMinutes(context, settings),
                   ),
+                  ReminderStatus(enabled: settings.reminderEnabled),
                 ],
               ),
             ],
@@ -98,13 +112,18 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
-  AppSettings _readSettings(Box<Map> box) {
-    final map = box.get('app');
-    final settings = AppSettings.fromMap(map);
-    if (map == null) {
-      _repository.save(settings);
+  Future<bool> _save(BuildContext context, AppSettings settings) async {
+    try {
+      await _repository.save(settings);
+      return true;
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('设置保存失败，请检查本机存储后重试')));
+      }
+      return false;
     }
-    return settings;
   }
 
   String _formatRange(DateTime start, DateTime end) {
@@ -118,27 +137,42 @@ class SettingsScreen extends StatelessWidget {
     return '$year/$month/$day';
   }
 
-  Future<void> _editSemesterRange(BuildContext context, AppSettings settings) async {
+  Future<void> _editSemesterRange(
+    BuildContext context,
+    AppSettings settings,
+  ) async {
     final range = await showDateRangePicker(
       context: context,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2035),
-      initialDateRange: DateTimeRange(
-        start: settings.semesterStart,
-        end: settings.semesterEnd,
-      ),
+      firstDate: settings.semesterStart.isBefore(DateTime(2020))
+          ? settings.semesterStart
+          : DateTime(2020),
+      lastDate: settings.semesterEnd.isAfter(DateTime(2035, 12, 31))
+          ? settings.semesterEnd
+          : DateTime(2035, 12, 31),
+      initialDateRange: settings.semesterEnd.isBefore(settings.semesterStart)
+          ? null
+          : DateTimeRange(
+              start: settings.semesterStart,
+              end: settings.semesterEnd,
+            ),
     );
 
     if (range == null) {
       return;
     }
 
-    await _repository.save(
-      settings.copyWith(semesterStart: range.start, semesterEnd: range.end),
-    );
+    if (context.mounted) {
+      await _save(
+        context,
+        settings.copyWith(semesterStart: range.start, semesterEnd: range.end),
+      );
+    }
   }
 
-  Future<void> _editWeekStart(BuildContext context, AppSettings settings) async {
+  Future<void> _editWeekStart(
+    BuildContext context,
+    AppSettings settings,
+  ) async {
     final result = await showModalBottomSheet<int>(
       context: context,
       builder: (context) {
@@ -170,39 +204,41 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    await _repository.save(settings.copyWith(weekStartDay: result));
+    if (context.mounted) {
+      await _save(context, settings.copyWith(weekStartDay: result));
+    }
   }
 
-  Future<void> _editPeriodCount(BuildContext context, AppSettings settings) async {
-    final options = [6, 8, 10, 12];
-    final result = await showModalBottomSheet<int>(
+  Future<void> _editPeriodCount(
+    BuildContext context,
+    AppSettings settings,
+  ) async {
+    final updated = await showModalBottomSheet<List<Period>>(
       context: context,
-      builder: (context) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: options
-                .map(
-                  (value) => ListTile(
-                    title: Text('$value 节'),
-                    trailing: settings.periodCount == value
-                        ? const Icon(Icons.check)
-                        : null,
-                    onTap: () => Navigator.of(context).pop(value),
-                  ),
-                )
-                .toList(),
-          ),
-        );
-      },
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => PeriodCountSheet(periods: settings.periods),
     );
-
-    if (result == null || result == settings.periodCount) {
+    if (!context.mounted ||
+        updated == null ||
+        updated.length == settings.periodCount) {
       return;
     }
-
-    final updated = _normalizePeriods(settings.periods, result);
-    await _repository.save(settings.copyWith(periods: updated));
+    final result = updated.length;
+    final tooLong = Hive.box<Map>(
+      'courses',
+    ).values.map(Course.fromMap).where((c) => c.endPeriod > result);
+    if (result < settings.periodCount && tooLong.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            '「${tooLong.first.name}」仍在第 ${tooLong.first.endPeriod} 节上课，请先调整课程。',
+          ),
+        ),
+      );
+      return;
+    }
+    await _save(context, settings.copyWith(periods: updated));
   }
 
   Future<void> _editPeriods(BuildContext context, AppSettings settings) async {
@@ -217,7 +253,9 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    await _repository.save(settings.copyWith(periods: result));
+    if (context.mounted) {
+      await _save(context, settings.copyWith(periods: result));
+    }
   }
 
   Future<void> _editReminderMinutes(
@@ -233,8 +271,8 @@ class SettingsScreen extends StatelessWidget {
       context: context,
       builder: (context) {
         return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
+          child: ListView(
+            shrinkWrap: true,
             children: options
                 .map(
                   (value) => ListTile(
@@ -255,7 +293,9 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    await _repository.save(settings.copyWith(reminderMinutes: result));
+    if (context.mounted) {
+      await _save(context, settings.copyWith(reminderMinutes: result));
+    }
   }
 
   String _presetLabel(String preset) {
@@ -323,7 +363,9 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    await _repository.save(settings.copyWith(themePreset: result));
+    if (context.mounted) {
+      await _save(context, settings.copyWith(themePreset: result));
+    }
   }
 
   Future<void> _editThemeMode(
@@ -368,53 +410,9 @@ class SettingsScreen extends StatelessWidget {
       return;
     }
 
-    await _repository.save(settings.copyWith(themeMode: result));
-  }
-
-  List<Period> _normalizePeriods(List<Period> current, int count) {
-    if (current.length == count) {
-      return current;
+    if (context.mounted) {
+      await _save(context, settings.copyWith(themeMode: result));
     }
-
-    if (count < current.length) {
-      return current.take(count).toList();
-    }
-
-    final result = current
-        .map((p) => Period(index: p.index, startTime: p.startTime, endTime: p.endTime))
-        .toList();
-
-    var lastEnd = _toMinutes(result.isNotEmpty ? result.last.endTime : '08:00');
-    for (var index = result.length + 1; index <= count; index += 1) {
-      final start = lastEnd + 10;
-      final end = start + 45;
-      result.add(
-        Period(
-          index: index,
-          startTime: _fromMinutes(start),
-          endTime: _fromMinutes(end),
-        ),
-      );
-      lastEnd = end;
-    }
-
-    return result;
-  }
-
-  int _toMinutes(String value) {
-    final parts = value.split(':');
-    if (parts.length != 2) {
-      return 8 * 60;
-    }
-    final hour = int.tryParse(parts[0]) ?? 8;
-    final minute = int.tryParse(parts[1]) ?? 0;
-    return hour * 60 + minute;
-  }
-
-  String _fromMinutes(int minutes) {
-    final hour = (minutes ~/ 60) % 24;
-    final minute = minutes % 60;
-    return '${hour.toString().padLeft(2, '0')}:${minute.toString().padLeft(2, '0')}';
   }
 }
 
@@ -432,10 +430,7 @@ class _SettingsSection extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              title,
-              style: const TextStyle(fontWeight: FontWeight.w700),
-            ),
+            Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
             const SizedBox(height: 8),
             ...children,
           ],
@@ -464,18 +459,16 @@ class _SettingsTile extends StatelessWidget {
     final titleColor = textTheme.bodyMedium?.color;
     final valueColor = enabled
         ? textTheme.bodySmall?.color ?? Colors.black54
-        : (textTheme.bodySmall?.color ?? Colors.black54).withOpacity(0.4);
+        : (textTheme.bodySmall?.color ?? Colors.black54).withValues(alpha: 0.4);
+    final details = Text(value, style: TextStyle(color: valueColor));
+    final stacked =
+        value.length > 14 || MediaQuery.textScalerOf(context).scale(16) > 21;
     return ListTile(
       dense: true,
       contentPadding: EdgeInsets.zero,
-      title: Text(
-        label,
-        style: TextStyle(color: titleColor),
-      ),
-      trailing: Text(
-        value,
-        style: TextStyle(color: valueColor),
-      ),
+      title: Text(label, style: TextStyle(color: titleColor)),
+      subtitle: stacked ? details : null,
+      trailing: stacked ? null : details,
       onTap: enabled ? onTap : null,
     );
   }

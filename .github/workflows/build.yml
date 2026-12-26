@@ -2,126 +2,119 @@ name: Build
 
 on:
   push:
-    branches: [ release ]
-    tags:
-      - 'v*'
+    branches: [release]
+    tags: ["v*"]
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-android:
+  metadata:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      label: ${{ steps.version.outputs.label }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve one version for both platforms
+        id: version
+        shell: python
+        run: |
+          import os, re
+          from pathlib import Path
+          version = re.search(r"^version:[ \t]*([^\s#]+)", Path("pubspec.yaml").read_text(encoding="utf-8"), re.M)
+          if not version or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version[1]):
+              raise SystemExit("Expected a plain version in pubspec.yaml")
+          label = version[1]
+          if os.environ["GITHUB_REF_TYPE"] == "tag":
+              tag = os.environ["GITHUB_REF_NAME"]
+          else:
+              label += "-test." + os.environ["GITHUB_RUN_NUMBER"]
+              tag = "pre-" + label
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              print(f"label={label}", f"tag={tag}", sep="\n", file=out)
+
+  build-android:
+    needs: metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
-      - name: Resolve version
-        id: version
-        run: |
-          VERSION=$(python - <<'PY'
-          import re
-          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
-              content = f.read()
-          match = re.search(r'^version:\s*([^\n]+)$', content, re.M)
-          print(match.group(1).strip() if match else '0.0.0+0')
-          PY
-          )
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            LABEL="${VERSION}"
-          else
-            LABEL="${VERSION}-test.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "version_label=${LABEL}" >> "$GITHUB_OUTPUT"
-      - name: Pub get
-        run: flutter pub get
-      - name: Build Android APK (release)
-        run: flutter build apk --release
-      - name: Upload Android APK
-        uses: actions/upload-artifact@v4
+          flutter-version: "3.41.2"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter analyze --no-pub
+      - run: flutter test --no-pub
+      - name: Build optimized test APK with the runner's debug key
+        run: flutter build apk --release --no-pub
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NextClass-android-${{ steps.version.outputs.version_label }}
+          if-no-files-found: error
+          name: NextClass-android-${{ needs.metadata.outputs.label }}
           path: build/app/outputs/flutter-apk/app-release.apk
-      - name: Upload Android to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: build/app/outputs/flutter-apk/app-release.apk
 
   build-ios:
+    needs: metadata
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
-      - name: Resolve version
-        id: version
-        run: |
-          VERSION=$(python - <<'PY'
-          import re
-          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
-              content = f.read()
-          match = re.search(r'^version:\s*([^\n]+)$', content, re.M)
-          print(match.group(1).strip() if match else '0.0.0+0')
-          PY
-          )
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            LABEL="${VERSION}"
-          else
-            LABEL="${VERSION}-test.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "version_label=${LABEL}" >> "$GITHUB_OUTPUT"
-      - name: Pub get
-        run: flutter pub get
-      - name: Build iOS (no codesign)
-        run: flutter build ios --release --no-codesign
-      - name: Archive iOS app
-        run: |
-          cd build/ios/iphoneos
-          zip -r "NextClass-ios-${{ steps.version.outputs.version_label }}.zip" Runner.app
-      - name: Upload iOS app
-        uses: actions/upload-artifact@v4
+          flutter-version: "3.41.2"
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build ios --release --no-codesign --no-pub
+      - name: Archive unsigned iOS app
+        working-directory: build/ios/iphoneos
+        env:
+          LABEL: ${{ needs.metadata.outputs.label }}
+        run: zip -qry "NextClass-ios-$LABEL.zip" Runner.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: NextClass-ios-${{ steps.version.outputs.version_label }}
-          path: build/ios/iphoneos/NextClass-ios-${{ steps.version.outputs.version_label }}.zip
-      - name: Upload iOS to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: build/ios/iphoneos/NextClass-ios-${{ steps.version.outputs.version_label }}.zip
+          if-no-files-found: error
+          name: NextClass-ios-${{ needs.metadata.outputs.label }}
+          path: build/ios/iphoneos/NextClass-ios-${{ needs.metadata.outputs.label }}.zip
 
-  prerelease:
-    if: github.ref == 'refs/heads/release'
-    needs: [build-android, build-ios]
+  publish:
+    if: github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/tags/v')
+    needs: [metadata, build-android, build-ios]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - name: Resolve version
-        id: version
-        run: |
-          VERSION=$(python - <<'PY'
-          import re
-          with open('pubspec.yaml', 'r', encoding='utf-8') as f:
-              content = f.read()
-          match = re.search(r'^version:\s*([^\n]+)$', content, re.M)
-          print(match.group(1).strip() if match else '0.0.0+0')
-          PY
-          )
-          LABEL="${VERSION}-test.${GITHUB_RUN_NUMBER}"
-          echo "version_label=${LABEL}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=pre-${LABEL}" >> "$GITHUB_OUTPUT"
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
-      - name: Create pre-release
-        uses: softprops/action-gh-release@v2
+          merge-multiple: true
+      - name: Check that both builds are present
+        env:
+          LABEL: ${{ needs.metadata.outputs.label }}
+        run: |
+          test -s dist/app-release.apk
+          test -s "dist/NextClass-ios-$LABEL.zip"
+          echo 'Test builds only. The APK uses a debug signing key. The iOS archive is unsigned.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
-          tag_name: ${{ steps.version.outputs.tag_name }}
-          name: NextClass ${{ steps.version.outputs.version_label }}
-          prerelease: true
+          tag_name: ${{ needs.metadata.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: NextClass ${{ needs.metadata.outputs.label }}
+          prerelease: ${{ github.ref == 'refs/heads/release' }}
+          fail_on_unmatched_files: true
           files: |
-            dist/**/app-release.apk
-            dist/**/*.zip
+            dist/app-release.apk
+            dist/NextClass-ios-${{ needs.metadata.outputs.label }}.zip

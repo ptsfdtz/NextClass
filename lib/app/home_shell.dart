@@ -15,7 +15,7 @@ class _HomeShellState extends State<HomeShell> {
   int _index = 0;
 
   final _screens = [
-    TimetableScreen(),
+    const TimetableScreen(),
     CourseListScreen(),
     SettingsScreen(),
   ];
@@ -23,10 +23,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: AnimatedSwitcher(
-        duration: const Duration(milliseconds: 250),
-        child: _screens[_index],
-      ),
+      body: IndexedStack(index: _index, children: _screens),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _index,
         onDestinationSelected: (value) => setState(() => _index = value),
